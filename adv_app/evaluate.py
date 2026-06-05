@@ -18,6 +18,7 @@ from torch.utils.data import DataLoader, Subset
 from models.classifier import (build_resnet18_cifar100, get_device,
                                 CIFAR100_MEAN, CIFAR100_STD)
 from models.attacks import fgsm_attack, pgd_attack
+from models.baseline_defenses import BASELINES, _denorm
 
 HERE      = os.path.dirname(os.path.abspath(__file__))
 WEIGHTS   = os.path.join(HERE, "weights", "victim_resnet18_cifar100.pth")
@@ -30,6 +31,28 @@ def accuracy(model, X, Y, device, batch):
         for xb, yb in zip(X.split(batch), Y.split(batch)):
             correct += model(xb.to(device)).argmax(1).eq(yb.to(device)).sum().item()
     return 100 * correct / len(Y)
+
+
+def psnr_ssim(X_ref: torch.Tensor, X_adv: torch.Tensor) -> tuple[float, float]:
+    """Mean PSNR (dB) and SSIM between two batches in normalised space.
+    Both are computed in raw [0,1] pixel space."""
+    a = _denorm(X_ref).clamp(0, 1)
+    b = _denorm(X_adv).clamp(0, 1)
+    mse  = ((a - b) ** 2).mean(dim=(1, 2, 3)).clamp_min(1e-12)
+    psnr = (10 * torch.log10(1.0 / mse)).mean().item()
+    # SSIM (Wang 2004) on luminance with 8x8 mean window -- a lightweight
+    # implementation sufficient for ranking defenses.
+    C1, C2 = 0.01 ** 2, 0.03 ** 2
+    a_y = (0.299 * a[:, 0] + 0.587 * a[:, 1] + 0.114 * a[:, 2]).unsqueeze(1)
+    b_y = (0.299 * b[:, 0] + 0.587 * b[:, 1] + 0.114 * b[:, 2]).unsqueeze(1)
+    k = torch.ones(1, 1, 8, 8, device=a.device) / 64.0
+    mu_a  = torch.nn.functional.conv2d(a_y, k);  mu_b = torch.nn.functional.conv2d(b_y, k)
+    sa    = torch.nn.functional.conv2d(a_y * a_y, k) - mu_a ** 2
+    sb    = torch.nn.functional.conv2d(b_y * b_y, k) - mu_b ** 2
+    sab   = torch.nn.functional.conv2d(a_y * b_y, k) - mu_a * mu_b
+    ssim  = ((2 * mu_a * mu_b + C1) * (2 * sab + C2) /
+             ((mu_a ** 2 + mu_b ** 2 + C1) * (sa + sb + C2)))
+    return psnr, ssim.mean().item()
 
 
 def main():
@@ -85,11 +108,34 @@ def main():
     pgd = accuracy(model, Xp, Y, device, b)
     print(f"[3] PGD (eps=8/255, 20it) : {pgd:6.2f}%", flush=True)
 
+    # ---- Baseline (input-transformation) defenses on FGSM and PGD adv. ----
+    # These are cheap, classical defenses; useful as a sanity floor for the
+    # diffusion-based purifier later on.
+    print("\n--- Baseline input-transformation defenses ---", flush=True)
+    psnr_f, ssim_f = psnr_ssim(X, Xf)
+    psnr_p, ssim_p = psnr_ssim(X, Xp)
+    print(f"    image fidelity (vs clean): FGSM adv PSNR {psnr_f:.2f} dB SSIM {ssim_f:.3f} | "
+          f"PGD adv PSNR {psnr_p:.2f} dB SSIM {ssim_p:.3f}", flush=True)
+
+    baseline_rows = []                                # for the final table
+    for name, defense in BASELINES.items():
+        Xf_def = torch.cat([defense(xb.to(device)).cpu() for xb in Xf.split(b)])
+        Xp_def = torch.cat([defense(xb.to(device)).cpu() for xb in Xp.split(b)])
+        a_f = accuracy(model, Xf_def, Y, device, b)
+        a_p = accuracy(model, Xp_def, Y, device, b)
+        psf, ssf = psnr_ssim(X, Xf_def)
+        psp, ssp = psnr_ssim(X, Xp_def)
+        print(f"  {name:<28}  FGSM+def {a_f:6.2f}%  PGD+def {a_p:6.2f}%  "
+              f"PSNR(F/P) {psf:.1f}/{psp:.1f}  SSIM(F/P) {ssf:.3f}/{ssp:.3f}", flush=True)
+        baseline_rows.append((name, a_f, a_p))
+
     if args.attacks_only:
-        print("\n==================== RESULTS (eps=8/255, n={}, attacks-only) ====================".format(len(Y)), flush=True)
-        print(f"{'stage':<24}{'accuracy':>10}{'vs clean':>10}", flush=True)
-        for name, a in [("Clean", clean), ("FGSM", fgsm), ("PGD", pgd)]:
-            print(f"{name:<24}{a:>9.2f}%{a-clean:>+9.2f}", flush=True)
+        print("\n==================== RESULTS (eps=8/255, n={}, no diffusion) ====================".format(len(Y)), flush=True)
+        print(f"{'defense':<28}{'FGSM+def':>11}{'PGD+def':>11}", flush=True)
+        print(f"{'(none)':<28}{fgsm:>10.2f}%{pgd:>10.2f}%", flush=True)
+        for name, af, ap in baseline_rows:
+            print(f"{name:<28}{af:>10.2f}%{ap:>10.2f}%", flush=True)
+        print(f"\nClean accuracy (no attack, no defense): {clean:.2f}%", flush=True)
         return
 
     # Purification
