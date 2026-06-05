@@ -1,0 +1,21 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+
+# Data & weights (large, not for git)
+adv_app/data/
+adv_app/weights/
+data/
+weights/
+*.pth
+*.pt
+*.ckpt
+*.tar.gz
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
