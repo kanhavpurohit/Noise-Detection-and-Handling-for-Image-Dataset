@@ -60,9 +60,14 @@ def main():
     ap.add_argument("--subset",        type=int,   default=256)
     ap.add_argument("--purify-batch",  type=int,   default=16)
     ap.add_argument("--eps",           type=float, default=8 / 255)
-    ap.add_argument("--t-start",       type=int,   default=150)
+    ap.add_argument("--t-start",       type=int,   default=170)
     ap.add_argument("--clean-only",    action="store_true", help="sanity check: clean accuracy only")
     ap.add_argument("--attacks-only",  action="store_true", help="skip diffusion purification (fast)")
+    ap.add_argument("--autoattack",    action="store_true",
+                    help="run the AutoAttack suite (APGD-CE/APGD-DLR/FAB/Square) on the "
+                         "victim and on MimicDiffusion purification, then exit")
+    ap.add_argument("--aa-version",    default="standard", choices=["standard", "plus", "rand"],
+                    help="AutoAttack version (default: standard)")
     args = ap.parse_args()
 
     torch.manual_seed(0)
@@ -91,6 +96,34 @@ def main():
     clean = accuracy(model, X, Y, device, b)
     print(f"[1] clean                : {clean:6.2f}%  (n={len(Y)})", flush=True)
     if args.clean_only:
+        return
+
+    # ---- AutoAttack (Croce & Hein 2020): parameter-free robustness benchmark ----
+    if args.autoattack:
+        from models.autoattack_eval import run_autoattack
+        from models.baseline_defenses import _denorm
+        X01 = _denorm(X).clamp(0, 1)          # AutoAttack works in raw [0,1] pixel space
+        print(f"\n--- AutoAttack [{args.aa_version}] on victim (eps=8/255, L_inf) ---", flush=True)
+        X_aa, aa_acc = run_autoattack(model, X01, Y, eps=args.eps, device=device,
+                                      version=args.aa_version, batch_size=b * 4)
+        print(f"\n[AA] victim robust accuracy : {aa_acc:6.2f}%", flush=True)
+
+        # Adaptive setting: does MimicDiffusion purification survive AutoAttack?
+        from models.purification import build_purifier
+        print("    loading MimicDiffusion (google/ddpm-cifar10-32)...", flush=True)
+        purifier = build_purifier(device, lam=0.8)
+        mean = torch.tensor(CIFAR100_MEAN, device=device).view(1, 3, 1, 1)
+        std  = torch.tensor(CIFAR100_STD,  device=device).view(1, 3, 1, 1)
+        correct = 0
+        for xb, yb in zip(X_aa.split(b), Y.split(b)):
+            with torch.no_grad():
+                xn  = ((xb.to(device) - mean) / std)
+                pur = purifier.purify(xn, t_start=args.t_start)
+                correct += model(pur).argmax(1).eq(yb.to(device)).sum().item()
+            torch.cuda.empty_cache()
+        aa_pur = 100.0 * correct / len(Y)
+        print(f"[AA] purified robust acc.   : {aa_pur:6.2f}%   "
+              f"(recovery {aa_pur - aa_acc:+.2f}pp)", flush=True)
         return
 
     # FGSM

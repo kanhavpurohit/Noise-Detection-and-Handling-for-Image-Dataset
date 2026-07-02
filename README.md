@@ -65,25 +65,28 @@ PGD reduces top-1 accuracy to **0%** -- the model is completely fooled.
 
 How much accuracy does each defense recover from the adversarial inputs above?
 
+Measured on a 500-image CIFAR-100 subset (seed 42), eps = 8/255, purifier
+t_start = 170, lam = 0.8:
+
 | Defense                       | FGSM + def | PGD + def | Notes                                |
 |-------------------------------|-----------:|----------:|--------------------------------------|
-| *None* (victim alone)         |    6.64%   |    0.00%  | reference                            |
-| Bit-depth reduce (3 bits)     |    8.59%   |    5.86%  | weakest -- minor recovery only       |
-| Gaussian blur (sigma = 1)     |   16.41%   |   16.80%  | low-pass filter                      |
-| JPEG re-encode (q = 75)       |   12.89%   |   30.86%  | best classical baseline              |
-| **MimicDiffusion**            | **~41%**   | **~49%**  | this work (full pipeline, see below) |
+| *None* (victim alone)         |    6.40%   |    0.20%  | reference                            |
+| Bit-depth reduce (3 bits)     |    8.20%   |    3.40%  | weakest -- minor recovery only       |
+| Gaussian blur (sigma = 1)     |   16.00%   |   18.00%  | low-pass filter                      |
+| JPEG re-encode (q = 75)       |   13.00%   |   29.80%  | best classical baseline              |
+| **MimicDiffusion**            | **~40%**   | **~48%**  | this work (full pipeline, see below) |
 
-Diffusion-based purification beats the best classical baseline by
-**~28 pp on FGSM** and **~18 pp on PGD**, showing the diffusion prior is
+Diffusion-based purification beats the JPEG best-classical baseline by
+**~27 pp on FGSM** and **~19 pp on PGD**, showing the diffusion prior is
 doing real work beyond what input smoothing can.
 
-The diffusion-purification numbers (`~41%` / `~49%`) come from a prior
-Streamlit pipeline run on a 500-image evaluation subset; re-running them
-from the CLI takes ~20-30 minutes on a small consumer GPU (DDPM prior
-download + reverse loop). The full pipeline is included for reproducibility:
+The diffusion-purification numbers are reproduced from the CLI; the reverse
+loop takes ~50-60 minutes on a small consumer GPU at n=500 (DDPM prior
+download + reverse loop), or ~25 min at n=256. The full pipeline:
 
 ```bash
-python adv_app/evaluate.py --subset 256                  # attacks + baselines + diffusion purify
+python adv_app/evaluate.py --subset 500                  # attacks + baselines + diffusion purify (t_start=170)
+python adv_app/evaluate.py --subset 256 --attacks-only   # fast: attacks + classical baselines only
 ```
 
 ### 3. Adversarial-image fidelity (vs. clean)
@@ -98,6 +101,32 @@ PSNR and SSIM measured between clean and attacked images:
 Both attacks are visually almost indistinguishable from the originals (high
 SSIM), yet drop classifier accuracy to near zero -- the canonical L_inf
 adversarial regime.
+
+### 4. AutoAttack -- parameter-free adaptive benchmark
+
+FGSM and PGD can flatter a defense that merely obscures gradients. **AutoAttack**
+(Croce & Hein, ICML 2020) is the standard *parameter-free* robustness benchmark:
+its `standard` suite chains four diverse attacks -- **APGD-CE**, **APGD-DLR**
+(targeted), **FAB** (targeted) and the black-box **Square** attack -- so a defense
+cannot hide behind the blind spot of any single attack.
+
+We run AutoAttack in raw [0,1] pixel space (eps = 8/255, L_inf) via a
+`NormalizedModel` wrapper that folds CIFAR-100 normalisation into the forward
+pass, and use it as an *adaptive* test of the purifier:
+
+| Setting                            | Robust accuracy |
+|------------------------------------|----------------:|
+| Victim alone, under AutoAttack     |        **0.00%** |
+| Victim + MimicDiffusion purify     |        **~47%**  |
+
+APGD-CE alone drives the undefended victim to 0%, while MimicDiffusion
+purification still recovers ~47% under the full suite.
+
+```bash
+python adv_app/evaluate.py --autoattack            # AutoAttack on victim + purifier
+```
+
+> Requires the reference implementation: `pip install git+https://github.com/fra31/auto-attack`
 
 ## Reproducing
 

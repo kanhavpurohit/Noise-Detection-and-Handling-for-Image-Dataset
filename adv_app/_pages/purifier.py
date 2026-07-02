@@ -150,11 +150,11 @@ def render():
 
     t_start = st.sidebar.slider(
         "Noise level (t_start)",
-        min_value=50, max_value=300, value=150, step=10,
+        min_value=50, max_value=300, value=170, step=10,
         help=(
             "Forward-diffusion steps added before reversing. "
             "Higher = stronger purification, more image distortion. "
-            "150 works well for FGSM/PGD."
+            "170 is the tuned default for FGSM/PGD."
         ),
     )
 
